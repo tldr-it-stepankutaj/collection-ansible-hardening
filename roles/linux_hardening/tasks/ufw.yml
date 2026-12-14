@@ -1,0 +1,23 @@
+---
+- name: Allow current SSH port and selected TCP services before activation
+  community.general.ufw:
+    rule: allow
+    port: "{{ item | string }}"
+    proto: tcp
+  loop: "{{ hardening_allowed_tcp }}"
+
+- name: Allow selected UDP services
+  community.general.ufw:
+    rule: allow
+    port: "{{ item | string }}"
+    proto: udp
+  loop: "{{ hardening_allowed_udp }}"
+
+- name: Deny other unsolicited incoming traffic by default
+  community.general.ufw:
+    direction: incoming
+    policy: deny
+
+- name: Activate UFW
+  community.general.ufw:
+    state: enabled

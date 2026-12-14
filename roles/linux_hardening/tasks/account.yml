@@ -1,0 +1,38 @@
+---
+- name: Create account and optionally set password lifetime
+  ansible.builtin.user:
+    name: "{{ account.key }}"
+    password_expire_max: "{{ account.value.max_days | default(omit) }}"
+  register: hardening_account
+
+- name: Add public keys without replacing unrelated keys
+  ansible.posix.authorized_key:
+    user: "{{ account.key }}"
+    key: "{{ item }}"
+    state: present
+  loop: "{{ account.value.authorized_keys | default([]) }}"
+  when: not (ansible_check_mode and hardening_account.changed)
+
+- name: Revoke selected keys
+  ansible.posix.authorized_key:
+    user: "{{ account.key }}"
+    key: "{{ item }}"
+    state: absent
+  loop: "{{ account.value.remove_keys | default([]) }}"
+  when: not (ansible_check_mode and hardening_account.changed)
+
+- name: Manage only this role's password-protected sudo grant
+  ansible.builtin.copy:
+    dest: "/etc/sudoers.d/80-hardening-{{ account.key }}"
+    content: "{{ account.key }} ALL=(ALL:ALL) ALL\n"
+    owner: root
+    group: root
+    mode: '0440'
+    validate: /usr/sbin/visudo -cf %s
+  when: account.value.sudo | default(false)
+
+- name: Revoke the role's sudo grant
+  ansible.builtin.file:
+    path: "/etc/sudoers.d/80-hardening-{{ account.key }}"
+    state: absent
+  when: account.value.sudo is defined and not account.value.sudo

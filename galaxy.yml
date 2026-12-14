@@ -1,0 +1,29 @@
+---
+namespace: tldrit
+name: hardening
+version: 0.1.0
+readme: README.md
+authors:
+  - "Stepan Kutaj <info@tldr-it.com>"
+homepage: https://tldr-it.com
+description: Configurable Linux hardening for Debian and Enterprise Linux servers.
+license:
+  - MIT
+tags:
+  - linux
+  - security
+  - hardening
+  - firewall
+  - ssh
+  - debian
+  - rhel
+dependencies:
+  ansible.posix: "*"
+  community.general: "*"
+manifest:
+  omit_default_directives: true
+  directives:
+    - include README.md AUTHORS.md CHANGELOG.md LICENSE
+    - include meta/runtime.yml inventory.example.yml
+    - include playbooks/harden.yml
+    - recursive-include roles **.yml **.j2 **.md

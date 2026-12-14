@@ -1,0 +1,72 @@
+---
+- name: Select packages
+  ansible.builtin.set_fact:
+    hardening_packages: >-
+      {{ (['sudo'] if hardening_users | dict2items | selectattr('value.sudo', 'defined') | selectattr('value.sudo') | list else [])
+       + (hardening_platform.updates if hardening_auto_updates else [])
+       + (hardening_platform.audit if hardening_auditd else [])
+       + (hardening_firewall_packages[hardening_backend] if hardening_firewall else [])
+       + (hardening_platform.fail2ban if hardening_fail2ban else []) }}
+
+- name: Limit removal to explicit package names
+  ansible.builtin.assert:
+    that:
+      - item is match('^[A-Za-z0-9][A-Za-z0-9+._-]+\\Z')
+      - item not in hardening_packages + ['sudo', 'openssh-server', 'python3', 'apt', 'systemd', 'dnf', 'rpm', 'python3-dnf', 'openssh-clients', 'openssh-client']
+  loop: "{{ hardening_remove_packages }}"
+
+- name: Install platform packages and configure updates
+  ansible.builtin.include_tasks: "{{ ansible_facts.os_family }}.yml"
+
+- name: Remove explicitly selected packages
+  ansible.builtin.package:
+    name: "{{ hardening_remove_packages }}"
+    state: absent
+  when: hardening_remove_packages | length > 0
+
+- name: Configure installed services
+  when: not (ansible_check_mode and hardening_install.changed)
+  block:
+    - name: Audit changes to accounts and groups
+      ansible.builtin.copy:
+        dest: /etc/audit/rules.d/60-linux-hardening.rules
+        mode: '0640'
+        content: |
+          -w /etc/passwd -p wa -k identity
+          -w /etc/shadow -p wa -k identity
+          -w /etc/group -p wa -k identity
+      notify: Load audit rules
+      when: hardening_auditd
+
+    - name: Start auditd
+      ansible.builtin.service:
+        name: auditd
+        enabled: true
+        state: started
+      when: hardening_auditd
+
+    - name: Configure the selected firewall
+      ansible.builtin.include_tasks: "{{ hardening_backend if hardening_backend in ['ufw', 'firewalld'] else 'packet_filter' }}.yml"
+      when: hardening_firewall
+
+    - name: Configure SSH protection using the journal
+      ansible.builtin.copy:
+        dest: /etc/fail2ban/jail.d/90-linux-hardening.local
+        mode: '0644'
+        content: |
+          [sshd]
+          enabled = true
+          backend = systemd
+          port = {{ hardening_connection.stdout.split()[3] }}
+          maxretry = 5
+          findtime = 600
+          bantime = 3600
+      notify: Restart fail2ban
+      when: hardening_fail2ban
+
+    - name: Start fail2ban
+      ansible.builtin.service:
+        name: fail2ban
+        enabled: true
+        state: started
+      when: hardening_fail2ban

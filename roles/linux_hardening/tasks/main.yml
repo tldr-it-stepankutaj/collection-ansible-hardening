@@ -1,0 +1,156 @@
+---
+- name: Validate platform and configuration
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.os_family in hardening_platforms
+      - ansible_facts.os_family != 'RedHat' or ansible_facts.distribution in ['RedHat', 'OracleLinux', 'AlmaLinux', 'Rocky']
+      - ansible_facts.os_family != 'RedHat' or ansible_facts.distribution_major_version | int in [9, 10]
+      - hardening_firewall is boolean
+      - hardening_firewalld_zone is string
+      - hardening_firewall_backend in ['auto', 'ufw', 'firewalld', 'iptables', 'nftables']
+      - not hardening_firewall or hardening_backend != 'firewalld' or hardening_firewalld_zone | trim | length > 0
+      - hardening_udp_ports | type_debug == 'list'
+      - hardening_postgresql_port is integer and 0 < hardening_postgresql_port <= 65535
+      - not (hardening_postfix and hardening_sendmail)
+      - ansible_facts.service_mgr == 'systemd'
+      - hardening_users is mapping
+      - (hardening_tcp_ports) | type_debug == 'list'
+      - (hardening_remove_packages) | type_debug == 'list'
+      - hardening_ssh is boolean
+      - hardening_ufw is boolean
+      - hardening_auto_updates is boolean
+      - hardening_check_empty_passwords is boolean
+      - hardening_auditd is boolean
+      - hardening_fail2ban is boolean
+
+- name: Validate account policies
+  ansible.builtin.assert:
+    that:
+      - item.key is match('^[a-z_][a-z0-9_-]{0,30}\\Z')
+      - item.key != 'root'
+      - item.value is mapping
+      - item.value.keys() | difference(['authorized_keys', 'remove_keys', 'sudo', 'password_login', 'forwarding', 'tty', 'max_days']) | length == 0
+      - (item.value.authorized_keys | default([])) | type_debug == 'list'
+      - (item.value.remove_keys | default([])) | type_debug == 'list'
+      - item.value.sudo | default(false) is boolean
+      - item.value.password_login | default(false) is boolean
+      - item.value.forwarding | default(false) is boolean
+      - item.value.tty | default(true) is boolean
+      - item.value.max_days is undefined or (item.value.max_days is integer and item.value.max_days > 0)
+      - (item.value.authorized_keys | default([]) + item.value.remove_keys | default([])) | reject('match', '^(ssh-|ecdsa-|sk-)[^ ]+ [A-Za-z0-9+/=]+( [^\\r\\n]*)?\\Z') | list | length == 0
+      - (item.value.authorized_keys | default([]) | map('split') | map(attribute=1) | list | intersect(item.value.remove_keys | default([]) | map('split') | map(attribute=1) | list)) | length == 0
+    quiet: true
+  loop: "{{ hardening_users | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Validate public key material before making changes
+  ansible.builtin.command:
+    argv: [ssh-keygen, -l, -f, "-"]
+    stdin: "{{ item }}"
+  loop: >-
+    {{ (hardening_users.values() | selectattr('authorized_keys', 'defined') | map(attribute='authorized_keys') | list
+        + hardening_users.values() | selectattr('remove_keys', 'defined') | map(attribute='remove_keys') | list)
+       | flatten | unique(case_sensitive=true) }}
+  changed_when: false
+  check_mode: false
+
+- name: Identify the unprivileged SSH login
+  ansible.builtin.command: id -un
+  register: hardening_login
+  check_mode: false
+  changed_when: false
+  become: false
+  when: hardening_ssh
+
+- name: Require confirmation of a tested non-root administrator before restricting SSH
+  ansible.builtin.assert:
+    that:
+      - hardening_verified_admin in hardening_users
+      - hardening_login.stdout == hardening_verified_admin
+      - hardening_users[hardening_verified_admin].sudo | default(true)
+      - hardening_users[hardening_verified_admin].authorized_keys | default([]) | length > 0
+      - hardening_users[hardening_verified_admin].tty | default(true)
+      - hardening_users[hardening_verified_admin].remove_keys | default([]) | length == 0
+    fail_msg: Test SSH key login and sudo in a second session, then set hardening_verified_admin.
+  when: hardening_ssh
+
+- name: Validate service switches
+  ansible.builtin.assert:
+    that: item is boolean
+    quiet: true
+  loop:
+    - "{{ hardening_apache }}"
+    - "{{ hardening_nginx }}"
+    - "{{ hardening_postfix }}"
+    - "{{ hardening_sendmail }}"
+    - "{{ hardening_dovecot }}"
+    - "{{ hardening_mysql }}"
+    - "{{ hardening_postgresql }}"
+    - "{{ hardening_redis }}"
+    - "{{ hardening_mysql_restart }}"
+    - "{{ hardening_redis_restart }}"
+    - "{{ hardening_postfix_tls_auth_only }}"
+    - "{{ hardening_dovecot_require_tls }}"
+    - "{{ hardening_mysql_require_tls }}"
+    - "{{ hardening_postgresql_scram }}"
+
+- name: Validate additional TCP and UDP ports
+  ansible.builtin.assert:
+    that: item is integer and item > 0 and item <= 65535
+  loop: "{{ hardening_tcp_ports + hardening_udp_ports }}"
+
+- name: Discover server-side SSH port including hosts behind NAT
+  ansible.builtin.command: printenv SSH_CONNECTION
+  become: false
+  check_mode: false
+  changed_when: false
+  register: hardening_connection
+  when: hardening_firewall or hardening_fail2ban or hardening_ssh
+
+- name: Verify the SSH connection
+  ansible.builtin.assert:
+    that:
+      - hardening_connection.stdout.split() | length == 4
+      - hardening_connection.stdout.split()[3] | int > 0
+      - hardening_connection.stdout.split()[3] | int <= 65535
+  when: hardening_firewall or hardening_fail2ban or hardening_ssh
+
+- name: Check for local accounts with empty passwords
+  ansible.builtin.command: >-
+    awk -F: '$2 == "" {print $1}' /etc/shadow
+  changed_when: false
+  check_mode: false
+  register: hardening_empty
+  failed_when: hardening_empty.rc != 0 or hardening_empty.stdout != ''
+  when: hardening_check_empty_passwords
+
+- name: Check for conflicting firewall managers
+  ansible.builtin.include_tasks: firewall_check.yml
+  when: hardening_firewall
+
+- name: Configure selected system protections
+  ansible.builtin.import_tasks: system.yml
+
+- name: Manage individual accounts
+  ansible.builtin.include_tasks: account.yml
+  loop: "{{ hardening_users | dict2items }}"
+  loop_control:
+    loop_var: account
+    label: "{{ account.key }}"
+
+- name: Harden selected applications
+  ansible.builtin.include_tasks: applications.yml
+  when: >-
+    hardening_apache or hardening_nginx or hardening_postfix or hardening_sendmail or
+    hardening_dovecot or hardening_mysql or hardening_postgresql or hardening_redis
+
+- name: Apply SSH policy after provisioning keys
+  ansible.builtin.blockinfile:
+    path: /etc/ssh/sshd_config
+    marker: "# {mark} ANSIBLE linux_hardening"
+    block: "{{ lookup('ansible.builtin.template', 'ssh.j2') }}"
+    backup: true
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Reload ssh
+  when: hardening_ssh

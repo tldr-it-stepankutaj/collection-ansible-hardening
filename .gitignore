@@ -1,0 +1,11 @@
+.venv/
+inventory.yml
+keys/
+dist/
+*.tar.gz
+host_vars/
+group_vars/
+*.retry
+.env
+.ansible/
+__pycache__/

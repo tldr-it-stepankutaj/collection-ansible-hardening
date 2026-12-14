@@ -1,0 +1,32 @@
+---
+linux:
+  hosts:
+    web01:
+      ansible_host: 192.0.2.10
+      ansible_user: admin
+      hardening_users:
+        admin:
+          authorized_keys:
+            - "{{ lookup('ansible.builtin.file', '~/.ssh/id_ed25519.pub') }}"
+          sudo: true
+          forwarding: true
+        deploy:
+          authorized_keys:
+            - "{{ lookup('ansible.builtin.file', 'keys/deploy.pub') }}"
+          sudo: false
+          tty: false
+          forwarding: false
+      # Enable only after testing key login and sudo in a fresh session.
+      # hardening_verified_admin: admin
+      # hardening_ssh: true
+      # hardening_auditd: true
+      # hardening_fail2ban: true
+      # hardening_tcp_ports: [80, 443]
+      # hardening_udp_ports: []
+      # hardening_firewall: true
+      # hardening_firewall_backend: auto
+      # For firewalld, verify the zone handling your SSH connection.
+      # hardening_firewalld_zone: public
+      # Enable only the profiles for services already running on this host.
+      # hardening_nginx: true
+      # hardening_postgresql: true

@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+# Validate both families before changing either. Preserve unrelated chains.
+check_only=no
+if [ "${1:-}" = --check ]; then check_only=yes; fi
+for phase in test apply; do
+    if [ "$phase" = test ]; then
+        set -- --test
+    else
+        set --
+    fi
+{% for tool, icmp, client, server in [('iptables', 'icmp', 68, 67), ('ip6tables', 'ipv6-icmp', 546, 547)] %}
+    {{ tool }}-restore --wait 10 --noflush "$@" <<'RULES'
+*filter
+:LH_INPUT - [0:0]
+-A LH_INPUT -i lo -j ACCEPT
+-A LH_INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A LH_INPUT -p {{ icmp }} -j ACCEPT
+-A LH_INPUT -p udp --sport {{ server }} --dport {{ client }} -j ACCEPT
+{% for port in hardening_allowed_tcp %}
+-A LH_INPUT -p tcp --dport {{ port }} -j ACCEPT
+{% endfor %}
+{% for port in hardening_allowed_udp %}
+-A LH_INPUT -p udp --dport {{ port }} -j ACCEPT
+{% endfor %}
+-A LH_INPUT -j DROP
+COMMIT
+RULES
+    if [ "$phase" = apply ]; then
+        {{ tool }} -w 10 -C INPUT -j LH_INPUT 2>/dev/null || {{ tool }} -w 10 -A INPUT -j LH_INPUT
+    fi
+{% endfor %}
+    if [ "$check_only" = yes ]; then exit 0; fi
+done

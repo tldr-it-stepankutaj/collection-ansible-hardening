@@ -1,0 +1,117 @@
+---
+hardening_platforms:
+  Debian:
+    ssh_service: ssh
+    updates: [unattended-upgrades]
+    audit: [auditd]
+    firewall: ufw
+    iptables: iptables
+    fail2ban: [fail2ban, python3-systemd]
+  RedHat:
+    ssh_service: sshd
+    updates: [dnf-automatic]
+    audit: [audit]
+    firewall: firewalld
+    iptables: iptables-nft
+    fail2ban: [fail2ban, fail2ban-systemd]
+hardening_platform: "{{ hardening_platforms[ansible_facts.os_family] }}"
+hardening_backend: "{{ hardening_platform.firewall if hardening_firewall_backend == 'auto' else hardening_firewall_backend }}"
+hardening_firewall_packages:
+  ufw: [ufw]
+  firewalld: [firewalld, python3-firewall]
+  iptables: ["{{ hardening_platform.iptables }}"]
+  nftables: [nftables]
+hardening_allowed_tcp: "{{ ([hardening_connection.stdout.split()[3] | int] + hardening_tcp_ports) | unique | sort }}"
+hardening_allowed_udp: "{{ hardening_udp_ports | unique | sort }}"
+hardening_debian: "{{ ansible_facts.os_family == 'Debian' }}"
+hardening_pg_client:
+  - runuser
+  - -u
+  - postgres
+  - --
+  - psql
+  - -XAtqw
+  - -v
+  - ON_ERROR_STOP=1
+  - -p
+  - "{{ hardening_postgresql_port | string }}"
+  - -d
+  - postgres
+  - -c
+hardening_profiles:
+  apache:
+    unit: "{{ 'apache2' if hardening_debian else 'httpd' }}"
+    path: "{{ '/etc/apache2/conf-enabled/zz-linux-hardening.conf' if hardening_debian else '/etc/httpd/conf.d/zz-linux-hardening.conf' }}"
+    dropin: true
+    validate: ["{{ 'apache2ctl' if hardening_debian else 'httpd' }}", -t]
+    settings: |
+      ServerTokens Prod
+      ServerSignature Off
+      TraceEnable Off
+      <IfModule headers_module>
+          Header always unset X-Powered-By
+          Header onsuccess unset X-Powered-By
+      </IfModule>
+  nginx:
+    unit: nginx
+    path: /etc/nginx/conf.d/zz-linux-hardening.conf
+    dropin: true
+    validate: [nginx, -t]
+    settings: |
+      server_tokens off;
+      autoindex off;
+      proxy_hide_header X-Powered-By;
+      fastcgi_hide_header X-Powered-By;
+  postfix:
+    unit: postfix
+    path: /etc/postfix/main.cf
+    validate: [postfix, check]
+    settings: |
+      disable_vrfy_command = yes
+      smtpd_helo_required = yes
+      {% if hardening_postfix_tls_auth_only %}
+      smtpd_tls_auth_only = yes
+      {% endif %}
+  sendmail:
+    unit: sendmail
+    path: /etc/mail/sendmail.cf
+    validate: [/usr/sbin/sendmail, -bt, -C/etc/mail/sendmail.cf]
+    settings: "O PrivacyOptions={{ hardening_privacy_flags | default([]) | join(',') }}"
+  dovecot:
+    unit: dovecot
+    path: /etc/dovecot/dovecot.conf
+    validate: [doveconf, -n]
+    settings: |
+      ssl_min_protocol = TLSv1.2
+      {% if hardening_dovecot_require_tls %}
+      ssl = required
+      {% endif %}
+  mysql:
+    unit: "{{ 'mysql' if hardening_debian else 'mysqld' }}"
+    path: "{{ '/etc/mysql/mysql.conf.d/zz-linux-hardening.cnf' if hardening_debian else '/etc/my.cnf.d/zz-linux-hardening.cnf' }}"
+    dropin: true
+    validate: [mysqld, --validate-config, --user=mysql]
+    restart: "{{ hardening_mysql_restart }}"
+    settings: |
+      [mysqld]
+      local_infile = OFF
+      symbolic-links = 0
+      {% if hardening_mysql_require_tls %}
+      require_secure_transport = ON
+      {% endif %}
+  postgresql:
+    path: "{{ (hardening_pg_config | default({})).stdout | default('') }}"
+    validate: "{{ hardening_pg_client + ['SELECT count(*) FROM pg_file_settings WHERE error IS NOT NULL'] }}"
+    settings: |
+      log_disconnections = on
+      ssl_min_protocol_version = 'TLSv1.2'
+      {% if hardening_postgresql_scram %}
+      password_encryption = 'scram-sha-256'
+      {% endif %}
+  redis:
+    unit: "{{ hardening_redis_service }}"
+    path: "{{ hardening_redis_config }}"
+    restart: "{{ hardening_redis_restart }}"
+    settings: |
+      protected-mode yes
+      bind 127.0.0.1 -::1

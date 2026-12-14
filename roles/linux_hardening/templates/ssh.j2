@@ -1,0 +1,13 @@
+Match User root
+    PermitRootLogin no
+{% for name, policy in hardening_users | dictsort %}
+Match User {{ name }}
+    PasswordAuthentication {{ 'yes' if policy.password_login | default(false) else 'no' }}
+    DisableForwarding {{ 'no' if policy.forwarding | default(false) else 'yes' }}
+    PermitTTY {{ 'yes' if policy.tty | default(true) else 'no' }}
+{% endfor %}
+Match all
+    PubkeyAuthentication yes
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+    PermitEmptyPasswords no

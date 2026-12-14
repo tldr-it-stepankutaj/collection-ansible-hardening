@@ -1,0 +1,46 @@
+---
+- name: Ensure the local system binary directory exists
+  ansible.builtin.file:
+    path: /usr/local/sbin
+    state: directory
+
+- name: Validate and install dual-stack input rules
+  ansible.builtin.template:
+    src: "{{ hardening_backend }}.sh.j2"
+    dest: "/usr/local/sbin/linux-hardening-{{ hardening_backend }}"
+    owner: root
+    group: root
+    mode: '0700'
+    validate: /bin/sh %s --check
+    backup: true
+  register: hardening_rules
+
+- name: Persist input rules across reboots
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/linux-hardening-{{ hardening_backend }}.service"
+    mode: '0644'
+    content: |
+      [Unit]
+      Description=Linux hardening input filter ({{ hardening_backend }})
+      DefaultDependencies=no
+      After=local-fs.target systemd-modules-load.service
+      Before=network-pre.target shutdown.target
+      Wants=network-pre.target
+      Conflicts=shutdown.target
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/local/sbin/linux-hardening-{{ hardening_backend }}
+
+      [Install]
+      WantedBy=multi-user.target
+  register: hardening_filter_unit
+
+- name: Activate the validated policy
+  ansible.builtin.systemd_service:
+    name: "linux-hardening-{{ hardening_backend }}.service"
+    daemon_reload: "{{ hardening_filter_unit.changed }}"
+    enabled: true
+    state: "{{ 'restarted' if hardening_rules.changed or hardening_filter_unit.changed else 'started' }}"
+  when: not (ansible_check_mode and hardening_filter_unit.changed)

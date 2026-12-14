@@ -1,0 +1,18 @@
+---
+- name: Install prerequisites
+  ansible.builtin.apt:
+    name: "{{ hardening_packages }}"
+    state: present
+    update_cache: "{{ not ansible_check_mode }}"
+    cache_valid_time: 3600
+  register: hardening_install
+  when: hardening_packages | length > 0
+
+- name: Enable daily updates using distribution origins
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/52linux-hardening
+    mode: '0644'
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+  when: hardening_auto_updates

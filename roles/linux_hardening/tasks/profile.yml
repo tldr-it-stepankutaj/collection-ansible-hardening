@@ -1,0 +1,102 @@
+---
+- name: Require an active service before managing its configuration
+  ansible.builtin.command:
+    argv: [systemctl, is-active, "{{ profile.unit }}"]
+  check_mode: false
+  changed_when: false
+  when: app != 'postgresql'
+
+- name: Inspect the configuration file
+  ansible.builtin.stat:
+    path: "{{ profile.path }}"
+    get_checksum: false
+  register: hardening_original
+
+- name: Require a regular configuration file or an optional new drop-in
+  ansible.builtin.assert:
+    that:
+      - profile.path is match('^/')
+      - hardening_original.stat.isreg | default(false) or (not hardening_original.stat.exists and profile.dropin | default(false))
+
+- name: Manage the application configuration
+  ansible.builtin.blockinfile:
+    path: "{{ profile.path }}"
+    create: "{{ profile.dropin | default(false) }}"
+    mode: "{{ '0644' if not hardening_original.stat.exists else omit }}"
+    marker: "# {mark} ANSIBLE linux_hardening {{ app }}"
+    block: "{{ profile.settings }}"
+    backup: true
+  register: hardening_edit
+  diff: false
+  when: app != 'sendmail'
+
+- name: Update the existing Sendmail option in place
+  ansible.builtin.lineinfile:
+    path: "{{ profile.path }}"
+    regexp: '^O\s+PrivacyOptions\s*='
+    line: "{{ profile.settings }}"
+    backup: true
+  register: hardening_sendmail_edit
+  when: app == 'sendmail'
+
+- name: Validate changes and activate the service profile
+  vars:
+    edit: "{{ hardening_sendmail_edit if app == 'sendmail' else hardening_edit }}"
+  when: edit.changed and not ansible_check_mode
+  block:
+    - name: Check the assembled configuration
+      ansible.builtin.command:
+        argv: "{{ profile.validate }}"
+        stdin: ""
+      changed_when: false
+      register: hardening_validation
+      failed_when: >-
+        hardening_validation.rc != 0 or
+        (app == 'postgresql' and hardening_validation.stdout != '0')
+      no_log: "{{ app in ['dovecot', 'sendmail'] }}"
+      when: profile.validate is defined
+
+    - name: Reload the selected PostgreSQL cluster
+      ansible.builtin.command:
+        argv: "{{ hardening_pg_client + ['SELECT pg_reload_conf()'] }}"
+      register: hardening_pg_reload
+      failed_when: hardening_pg_reload.rc != 0 or hardening_pg_reload.stdout != 't'
+      changed_when: true
+      when: app == 'postgresql'
+
+    - name: Activate changes on the running service
+      ansible.builtin.systemd_service:
+        name: "{{ profile.unit }}"
+        state: "{{ 'restarted' if profile.restart is defined else 'reloaded' }}"
+      when: app != 'postgresql' and profile.restart | default(true)
+
+    - name: Report pending restart
+      ansible.builtin.debug:
+        msg: "Changes to {{ app }} take effect at the next restart."
+      when: profile.restart is defined and not profile.restart
+  rescue:
+    - name: Restore existing file
+      ansible.builtin.copy:
+        remote_src: true
+        src: "{{ edit.backup_file | default(edit.backup | default('')) }}"
+        dest: "{{ profile.path }}"
+        mode: "{{ hardening_original.stat.mode }}"
+        owner: "{{ hardening_original.stat.uid }}"
+        group: "{{ hardening_original.stat.gid }}"
+      when: hardening_original.stat.exists
+
+    - name: Remove a rejected new drop-in
+      ansible.builtin.file:
+        path: "{{ profile.path }}"
+        state: absent
+      when: not hardening_original.stat.exists
+
+    - name: Recover a stopped service after a failed restart
+      ansible.builtin.systemd_service:
+        name: "{{ profile.unit }}"
+        state: started
+      when: profile.restart | default(false)
+
+    - name: Report the failed profile
+      ansible.builtin.fail:
+        msg: "Restored {{ profile.path }} after {{ app }} validation or activation failed. Check service logs."

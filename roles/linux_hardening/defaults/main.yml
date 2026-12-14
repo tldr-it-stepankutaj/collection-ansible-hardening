@@ -1,0 +1,41 @@
+---
+hardening_users: {}
+hardening_check_empty_passwords: true
+hardening_auto_updates: true
+hardening_remove_packages: []
+hardening_auditd: false
+hardening_fail2ban: false
+
+# Test key login and sudo in a separate session before enabling SSH restrictions.
+hardening_ssh: false
+hardening_verified_admin: ""
+
+# Enable one firewall. The old UFW switch remains a Debian-only fallback.
+hardening_ufw: false
+hardening_firewall: "{{ hardening_ufw and ansible_facts.os_family == 'Debian' }}"
+# auto selects UFW on Debian and firewalld on Red Hat.
+hardening_firewall_backend: auto  # auto | ufw | firewalld | iptables | nftables
+hardening_firewalld_zone: ""      # Required for firewalld. Verify the SSH zone first.
+hardening_tcp_ports: []           # The role automatically includes the active SSH port.
+hardening_udp_ports: []
+
+# Existing services only. Enabling a profile never opens firewall ports.
+hardening_apache: false
+hardening_nginx: false
+hardening_postfix: false
+hardening_sendmail: false
+hardening_dovecot: false
+hardening_mysql: false
+hardening_postgresql: false
+hardening_redis: false  # Restricts Redis to loopback on restart.
+
+# Optional profile settings
+hardening_postfix_tls_auth_only: true
+hardening_dovecot_require_tls: true
+hardening_mysql_require_tls: false
+hardening_mysql_restart: false
+hardening_postgresql_port: 5432
+hardening_postgresql_scram: true
+hardening_redis_restart: false
+hardening_redis_config: /etc/redis/redis.conf
+hardening_redis_service: "{{ 'redis-server' if ansible_facts.os_family == 'Debian' else 'redis' }}"

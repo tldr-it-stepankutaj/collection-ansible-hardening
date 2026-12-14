@@ -1,0 +1,33 @@
+---
+- name: Locate the active local PostgreSQL cluster
+  ansible.builtin.command:
+    argv: "{{ hardening_pg_client + ['SHOW config_file'] }}"
+  register: hardening_pg_config
+  changed_when: false
+  check_mode: false
+  when: hardening_postgresql
+
+- name: Read existing Sendmail privacy flags
+  ansible.builtin.command:
+    argv: [grep, -E, '^O[[:space:]]+PrivacyOptions[[:space:]]*=', /etc/mail/sendmail.cf]
+  register: hardening_privacy
+  changed_when: false
+  check_mode: false
+  failed_when: hardening_privacy.rc != 0 or hardening_privacy.stdout_lines | length != 1
+  when: hardening_sendmail
+
+- name: Preserve existing Sendmail restrictions
+  ansible.builtin.set_fact:
+    hardening_privacy_flags: >-
+      {{ (hardening_privacy.stdout.split('=', 1)[1].split(',') | map('trim') | reject('equalto', '') | list
+          + ['novrfy', 'noexpn']) | unique }}
+  when: hardening_sendmail
+
+- name: Apply each requested profile independently
+  ansible.builtin.include_tasks: profile.yml
+  vars:
+    profile: "{{ hardening_profiles[app] }}"
+  loop: "{{ hardening_profiles.keys() | list }}"
+  loop_control:
+    loop_var: app
+  when: lookup('ansible.builtin.vars', 'hardening_' ~ app)

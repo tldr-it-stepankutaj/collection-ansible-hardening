@@ -1,0 +1,36 @@
+---
+- name: Discover existing firewall services
+  ansible.builtin.service_facts:
+
+- name: Avoid conflicts with other active or enabled firewalls
+  ansible.builtin.assert:
+    that:
+      - item.value.state != 'running'
+      - item.value.status | default('') != 'enabled'
+    fail_msg: "Check {{ item.key }} before activating {{ hardening_backend }}. Migrate rules from a console."
+  vars:
+    firewall_units:
+      - firewalld.service
+      - iptables.service
+      - ip6tables.service
+      - nftables.service
+      - netfilter-persistent.service
+      - linux-hardening-iptables.service
+      - linux-hardening-nftables.service
+  loop: "{{ ansible_facts.services | dict2items | selectattr('key', 'in', firewall_units) | list }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when:
+    - item.key != 'linux-hardening-' ~ hardening_backend ~ '.service'
+    - not (hardening_backend == 'firewalld' and item.key == 'firewalld.service')
+
+- name: Check UFW activation independently of its oneshot service
+  ansible.builtin.command: ufw status
+  environment:
+    LC_ALL: C
+  changed_when: false
+  check_mode: false
+  register: hardening_ufw_status
+  failed_when: >-
+    hardening_ufw_status.rc != 0 or 'Status: inactive' not in hardening_ufw_status.stdout
+  when: hardening_backend != 'ufw' and 'ufw.service' in ansible_facts.services
